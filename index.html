@@ -20,22 +20,44 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
   }
   #hud {
     display: flex;
     justify-content: space-between;
     width: 676px;
     color: #fff;
-    font-size: 16px;
-    padding: 5px 10px;
+    font-size: 15px;
+    padding: 6px 10px;
     background: #1a1a1a;
     border: 2px solid #555;
     border-radius: 4px;
+    flex-wrap: wrap;
+    gap: 4px;
   }
-  .hud-item { display: flex; align-items: center; gap: 8px; }
+  .hud-item { display: flex; align-items: center; gap: 6px; }
   .hud-label { color: #aaa; }
-  .hud-value { color: #ff0; font-weight: bold; font-size: 18px; }
+  .hud-value { color: #ff0; font-weight: bold; font-size: 17px; }
+  #speed-control {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+  }
+  #speed-control .hud-label { font-size: 13px; }
+  .speed-btn {
+    background: #333;
+    color: #aaa;
+    border: 1px solid #555;
+    padding: 2px 8px;
+    font-size: 12px;
+    font-family: 'Courier New', monospace;
+    cursor: pointer;
+    border-radius: 3px;
+    transition: all 0.15s;
+  }
+  .speed-btn:hover { background: #444; color: #fff; }
+  .speed-btn.active { background: #ff9800; color: #000; border-color: #ff9800; font-weight: bold; }
   canvas {
     border: 2px solid #555;
     display: block;
@@ -56,6 +78,13 @@
     <div class="hud-item"><span class="hud-label">❤️ 生命</span><span class="hud-value" id="lives">3</span></div>
     <div class="hud-item"><span class="hud-label">🌊 波次</span><span class="hud-value" id="wave">1/5</span></div>
     <div class="hud-item"><span class="hud-label">👾 敌人</span><span class="hud-value" id="enemies">4</span></div>
+    <div id="speed-control">
+      <span class="hud-label">⚡速度</span>
+      <button class="speed-btn" data-speed="0.5">0.5x</button>
+      <button class="speed-btn" data-speed="0.75">0.75x</button>
+      <button class="speed-btn active" data-speed="1.0">1x</button>
+      <button class="speed-btn" data-speed="1.5">1.5x</button>
+    </div>
   </div>
   <canvas id="game" width="676" height="468"></canvas>
   <div id="info">
@@ -114,13 +143,14 @@ const TILE_BRICK = 1;
 const TILE_STEEL = 2;
 const TILE_BASE = 3;
 
-const TANK_SPEED = 2;
-const BULLET_SPEED = 5;
-const ENEMY_SPEED = 1.2;
+// Speed values scaled for 60fps fixed timestep
+const TANK_SPEED = 1.5;
+const BULLET_SPEED = 4;
+const ENEMY_SPEED = 0.9;
 const MAX_ENEMY_BULLETS = 2;
-const PLAYER_BULLET_COOLDOWN = 20;
-const ENEMY_BULLET_COOLDOWN = 60;
-const INVINCIBLE_TIME = 90;
+const PLAYER_BULLET_COOLDOWN = 30;
+const ENEMY_BULLET_COOLDOWN = 80;
+const INVINCIBLE_TIME = 120;
 
 // ==================== GAME STATE ====================
 let map = [];
@@ -142,12 +172,18 @@ let gameOver = false;
 let gameWon = false;
 let paused = false;
 let spawnTimer = 0;
-let spawnDelay = 60;
+let spawnDelay = 90;
 let keys = {};
-let playerBulletCooldown = 0;
 let enemyBulletCooldown = {};
 let frameCount = 0;
 let baseAlive = true;
+
+// Time-step accumulator for frame-rate independent speed
+let gameSpeed = 0.75; // Default speed (user said 1x was too fast)
+const TARGET_UPS = 60; // Updates per second
+const FIXED_DT = 1000 / TARGET_UPS;
+let lastTime = 0;
+let accumulator = 0;
 
 // ==================== LEVEL MAP ====================
 function createMap() {
@@ -167,15 +203,12 @@ function createMap() {
   }
 
   // Brick walls pattern - rows
-  // Row 2
   for (let c = 1; c < COLS - 1; c++) {
     if (c % 2 === 0 && c !== 6) map[2][c] = TILE_BRICK;
   }
-  // Row 4
   map[4][2] = TILE_BRICK; map[4][3] = TILE_BRICK;
   map[4][5] = TILE_BRICK; map[4][7] = TILE_BRICK;
   map[4][8] = TILE_BRICK; map[4][9] = TILE_BRICK; map[4][10] = TILE_BRICK;
-  // Row 6
   map[6][2] = TILE_BRICK; map[6][3] = TILE_BRICK; map[6][4] = TILE_BRICK;
   map[6][6] = TILE_BRICK; map[6][7] = TILE_BRICK;
   map[6][9] = TILE_BRICK; map[6][10] = TILE_BRICK;
@@ -189,10 +222,9 @@ function createMap() {
   map[3][8] = TILE_STEEL;
 
   // Base area (bottom center)
-  map[ROWS - 2][5] = TILE_BASE;  // eagle left
-  map[ROWS - 2][6] = TILE_BASE;  // eagle right
-  map[ROWS - 2][7] = TILE_BASE;  // eagle body
-  // Protective bricks around base
+  map[ROWS - 2][5] = TILE_BASE;
+  map[ROWS - 2][6] = TILE_BASE;
+  map[ROWS - 2][7] = TILE_BASE;
   map[ROWS - 2][4] = TILE_BRICK;
   map[ROWS - 2][8] = TILE_BRICK;
   map[ROWS - 3][5] = TILE_BRICK;
@@ -200,12 +232,10 @@ function createMap() {
   map[ROWS - 3][7] = TILE_BRICK;
 
   // Clear spawn areas
-  // Player spawn (bottom-left)
   map[ROWS - 2][1] = TILE_EMPTY;
   map[ROWS - 2][2] = TILE_EMPTY;
   map[ROWS - 3][1] = TILE_EMPTY;
   map[ROWS - 3][2] = TILE_EMPTY;
-  // Enemy spawn points (top)
   map[1][1] = TILE_EMPTY;
   map[1][2] = TILE_EMPTY;
   map[1][COLS - 2] = TILE_EMPTY;
@@ -239,17 +269,14 @@ class Tank {
     const margin = 3;
     const rect = { x: nx + margin, y: ny + margin, w: CELL - margin * 2, h: CELL - margin * 2 };
 
-    // Map bounds
     if (rect.x < 0 || rect.y < 0 || rect.x + rect.w > CW || rect.y + rect.h > CH) return false;
 
-    // Tile collisions
     const cells = this.getOverlappingCells(rect);
     for (const [c, r] of cells) {
       if (c < 0 || c >= COLS || r < 0 || r >= ROWS) return false;
       if (map[r][c] === TILE_BRICK || map[r][c] === TILE_STEEL || map[r][c] === TILE_BASE) return false;
     }
 
-    // Tank collisions
     for (const tank of allTanks) {
       if (tank === this || !tank.alive) continue;
       if (rectOverlap(rect, tank.getRect())) return false;
@@ -280,11 +307,11 @@ class Tank {
       case DIR_LEFT: nx -= this.speed; break;
       case DIR_RIGHT: nx += this.speed; break;
     }
-    // Snap to grid if aligned
+    // Snap to grid on the perpendicular axis for smoother navigation
     if (this.dir === DIR_UP || this.dir === DIR_DOWN) {
-      nx = Math.round(nx / 2) * 2;
+      nx = Math.round(nx / 4) * 4;
     } else {
-      ny = Math.round(ny / 2) * 2;
+      ny = Math.round(ny / 4) * 4;
     }
     if (this.canMove(nx, ny, allTanks)) {
       this.x = nx;
@@ -296,7 +323,7 @@ class Tank {
 
   shoot() {
     if (this.bulletCooldown > 0) return null;
-    this.bulletCooldown = this.isPlayer ? PLAYER_BULLET_COOLDOWN : ENEMY_BULLET_COOLDOWN + Math.floor(Math.random() * 30);
+    this.bulletCooldown = this.isPlayer ? PLAYER_BULLET_COOLDOWN : ENEMY_BULLET_COOLDOWN + Math.floor(Math.random() * 40);
     const cx = this.x + CELL / 2;
     const cy = this.y + CELL / 2;
     return new Bullet(cx, cy, this.dir, this.isPlayer);
@@ -358,7 +385,6 @@ class Explosion {
     ctx.beginPath();
     ctx.arc(this.x, this.y, radius, 0, Math.PI * 2);
     ctx.fill();
-    // Inner bright core
     ctx.fillStyle = '#fff';
     ctx.beginPath();
     ctx.arc(this.x, this.y, radius * 0.4, 0, Math.PI * 2);
@@ -372,10 +398,6 @@ function rectOverlap(a, b) {
   return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 }
 
-function cellCenter(col, row) {
-  return { x: col * CELL + CELL / 2, y: row * CELL + CELL / 2 };
-}
-
 function gridSnap(val) {
   return Math.floor(val / CELL);
 }
@@ -384,7 +406,6 @@ function getSpawnPoint(type) {
   if (type === 'player') {
     return { x: 1 * CELL + CELL / 2 - CELL / 2, y: (ROWS - 2) * CELL, dir: DIR_UP };
   }
-  // Enemy spawns: top-left, top-center, top-right (row 1, below steel border)
   const spawns = [
     { x: 1 * CELL, y: 1 * CELL, dir: DIR_DOWN },
     { x: (COLS - 2) * CELL, y: 1 * CELL, dir: DIR_DOWN },
@@ -401,7 +422,6 @@ function drawMap() {
       if (map[r][c] === TILE_BRICK) {
         ctx.fillStyle = '#b55a30';
         ctx.fillRect(x + 1, y + 1, CELL - 2, CELL - 2);
-        // Brick pattern
         ctx.strokeStyle = '#8b3a10';
         ctx.lineWidth = 1;
         const hh = (CELL - 2) / 2;
@@ -417,14 +437,11 @@ function drawMap() {
         ctx.fillStyle = '#ccc';
         ctx.fillRect(x + 6, y + 6, CELL - 12, CELL - 12);
       } else if (map[r][c] === TILE_BASE) {
-        // Eagle/base
         if (c === 6) {
-          // Center - eagle body
           ctx.fillStyle = '#555';
           ctx.fillRect(x + 2, y + 2, CELL - 4, CELL - 4);
           ctx.fillStyle = '#d4a017';
           ctx.fillRect(x + 8, y + 8, CELL - 16, CELL - 16);
-          // Eagle wings
           ctx.fillStyle = '#d4a017';
           ctx.beginPath();
           ctx.moveTo(x + CELL / 2, y + 8);
@@ -440,9 +457,7 @@ function drawMap() {
 
 function drawTank(tank) {
   if (!tank.alive) return;
-
-  // Invincibility flash
-  if (tank.invincible > 0 && Math.floor(tank.invincible / 4) % 2 === 0) return;
+  if (tank.invincible > 0 && Math.floor(tank.invincible / 6) % 2 === 0) return;
 
   const cx = tank.x + CELL / 2;
   const cy = tank.y + CELL / 2;
@@ -482,8 +497,7 @@ function drawTank(tank) {
   ctx.fillRect(-bodyW / 4, -bodyH / 3, bodyW / 2, bodyH / 3);
 
   // Turret
-  const turretBase = tank.isPlayer ? '#ff9800' : '#cc0000';
-  ctx.fillStyle = turretBase;
+  ctx.fillStyle = tank.isPlayer ? '#ff9800' : '#cc0000';
   ctx.fillRect(-s / 10, -s / 6, s / 5, s / 3);
 
   // Barrel
@@ -499,7 +513,6 @@ function drawBullet(bullet) {
   ctx.beginPath();
   ctx.arc(bullet.x, bullet.y, 3, 0, Math.PI * 2);
   ctx.fill();
-  // Glow
   ctx.fillStyle = '#fff';
   ctx.beginPath();
   ctx.arc(bullet.x, bullet.y, 1.5, 0, Math.PI * 2);
@@ -515,13 +528,11 @@ function spawnPlayer() {
 function spawnEnemy() {
   if (enemiesSpawnedThisWave >= enemiesPerWave || enemiesActive >= maxActiveEnemies) return;
   const sp = getSpawnPoint('enemy');
-  // Check spawn is clear
   const r = { x: sp.x + 3, y: sp.y + 3, w: CELL - 6, h: CELL - 6 };
   const allTanks = [player, ...enemies].filter(t => t && t.alive);
   for (const t of allTanks) {
     if (rectOverlap(r, t.getRect())) return;
   }
-  // Check map tiles at spawn
   const sc = gridSnap(sp.x), sr = gridSnap(sp.y);
   if (map[sr] && map[sr][sc] !== TILE_EMPTY) return;
 
@@ -542,7 +553,7 @@ function spawnWave() {
   enemiesRemaining = enemiesPerWave;
   enemiesActive = 0;
   waveCleared = false;
-  spawnTimer = 40;
+  spawnTimer = 60;
   updateHUD();
 }
 
@@ -559,6 +570,8 @@ function resetGame() {
   paused = false;
   baseAlive = true;
   spawnTimer = 0;
+  accumulator = 0;
+  lastTime = 0;
   createMap();
   spawnPlayer();
   spawnWave();
@@ -598,10 +611,9 @@ function checkBulletTileCollision(bullet) {
 }
 
 function enemyAI(enemy) {
-  // Direction change timer
   enemy.aiDirTimer--;
   if (enemy.aiDirTimer <= 0) {
-    // 40% chance to move toward player, 60% random
+    // 40% chase player, 60% random
     if (Math.random() < 0.4 && player && player.alive) {
       const dx = player.x - enemy.x;
       const dy = player.y - enemy.y;
@@ -613,19 +625,18 @@ function enemyAI(enemy) {
     } else {
       enemy.dir = Math.floor(Math.random() * 4);
     }
-    enemy.aiDirTimer = Math.floor(Math.random() * 40) + 20;
+    enemy.aiDirTimer = Math.floor(Math.random() * 50) + 25;
   }
 
-  // If blocked, try new direction
   const allTanks = [player, ...enemies].filter(t => t && t.alive);
   if (!enemy.move(allTanks)) {
     enemy.dir = Math.floor(Math.random() * 4);
-    enemy.aiDirTimer = Math.floor(Math.random() * 20) + 10;
+    enemy.aiDirTimer = Math.floor(Math.random() * 25) + 12;
   }
 }
 
 function handleCollisions() {
-  // Bullet vs bullet (rare but fun)
+  // Bullet vs bullet
   for (let i = 0; i < bullets.length; i++) {
     for (let j = i + 1; j < bullets.length; j++) {
       if (bullets[i].alive && bullets[j].alive &&
@@ -670,16 +681,12 @@ function handleCollisions() {
     }
   }
 
-  // Enemy bullets vs enemy tanks (friendly fire prevention - skip)
-  // Actually, enemy bullets CAN hit other enemies for extra fun
+  // Enemy friendly fire (distant only)
   for (const bullet of bullets) {
     if (!bullet.alive || bullet.isPlayer) continue;
     for (const enemy of enemies) {
       if (!enemy.alive) continue;
-      const shooterId = enemy.id;
-      // Don't let bullet hit its own shooter immediately
       if (rectOverlap(bullet.getRect(), enemy.getRect())) {
-        // Check if this bullet was likely shot by this enemy (simple: skip if too close)
         const dist = Math.hypot(bullet.x - (enemy.x + CELL / 2), bullet.y - (enemy.y + CELL / 2));
         if (dist > 30) {
           bullet.alive = false;
@@ -703,7 +710,6 @@ function playerHit() {
     sfxGameOver();
     setTimeout(() => sfxGameOver(), 300);
   } else {
-    // Respawn player
     const sp = getSpawnPoint('player');
     player.x = sp.x;
     player.y = sp.y;
@@ -730,11 +736,10 @@ function update() {
 
   // Player input
   if (player && player.alive) {
-    let moved = false;
-    if (keys['ArrowUp'] || keys['KeyW']) { player.dir = DIR_UP; moved = player.move([player, ...enemies]); }
-    else if (keys['ArrowDown'] || keys['KeyS']) { player.dir = DIR_DOWN; moved = player.move([player, ...enemies]); }
-    else if (keys['ArrowLeft'] || keys['KeyA']) { player.dir = DIR_LEFT; moved = player.move([player, ...enemies]); }
-    else if (keys['ArrowRight'] || keys['KeyD']) { player.dir = DIR_RIGHT; moved = player.move([player, ...enemies]); }
+    if (keys['ArrowUp'] || keys['KeyW']) { player.dir = DIR_UP; player.move([player, ...enemies]); }
+    else if (keys['ArrowDown'] || keys['KeyS']) { player.dir = DIR_DOWN; player.move([player, ...enemies]); }
+    else if (keys['ArrowLeft'] || keys['KeyA']) { player.dir = DIR_LEFT; player.move([player, ...enemies]); }
+    else if (keys['ArrowRight'] || keys['KeyD']) { player.dir = DIR_RIGHT; player.move([player, ...enemies]); }
 
     if ((keys['Space'] || keys['KeyJ']) && player.alive) {
       const bullet = player.shoot();
@@ -754,10 +759,8 @@ function update() {
     enemyAI(enemy);
     if (enemy.bulletCooldown > 0) enemy.bulletCooldown--;
 
-    // Enemy shooting
     enemy.aiShootTimer--;
     if (enemy.aiShootTimer <= 0) {
-      // Count active enemy bullets
       const enemyBullets = bullets.filter(b => !b.isPlayer && b.alive).length;
       if (enemyBullets < MAX_ENEMY_BULLETS * enemiesActive) {
         const bullet = enemy.shoot();
@@ -766,7 +769,7 @@ function update() {
           sfxShoot();
         }
       }
-      enemy.aiShootTimer = Math.floor(Math.random() * 60) + 40;
+      enemy.aiShootTimer = Math.floor(Math.random() * 80) + 50;
     }
   }
 
@@ -792,7 +795,7 @@ function update() {
     spawnTimer--;
     if (spawnTimer <= 0 && enemiesActive < maxActiveEnemies) {
       spawnEnemy();
-      spawnTimer = spawnDelay + Math.floor(Math.random() * 30);
+      spawnTimer = spawnDelay + Math.floor(Math.random() * 40);
     }
   }
 
@@ -807,31 +810,21 @@ function update() {
 }
 
 function draw() {
-  // Background
   ctx.fillStyle = '#1a1a1a';
   ctx.fillRect(0, 0, CW, CH);
 
   drawMap();
 
-  // Draw explosions
   for (const exp of explosions) exp.draw(ctx);
-
-  // Draw bullets
   for (const bullet of bullets) drawBullet(bullet);
-
-  // Draw enemies
   for (const enemy of enemies) drawTank(enemy);
-
-  // Draw player
   if (player) drawTank(player);
 
-  // Base status indicator
   if (!baseAlive) {
     ctx.fillStyle = 'rgba(0,0,0,0.5)';
     ctx.fillRect(0, 0, CW, CH);
   }
 
-  // Game Over overlay
   if (gameOver) {
     drawOverlay('💥 游戏结束', '基地被摧毁或生命耗尽', '#f44336');
   } else if (gameWon) {
@@ -857,11 +850,42 @@ function drawOverlay(title, subtitle, color) {
   ctx.fillText('按 R 重新开始', CW / 2, CH / 2 + 60);
 }
 
-function gameLoop() {
-  update();
+function gameLoop(timestamp) {
+  if (!lastTime) lastTime = timestamp;
+  let dt = timestamp - lastTime;
+  lastTime = timestamp;
+
+  // Clamp dt to avoid spiral of death (e.g. tab switch)
+  if (dt > 200) dt = 200;
+
+  // Accumulate time scaled by game speed
+  accumulator += dt * gameSpeed;
+
+  // Fixed timestep updates
+  while (accumulator >= FIXED_DT) {
+    update();
+    accumulator -= FIXED_DT;
+  }
+
   draw();
   requestAnimationFrame(gameLoop);
 }
+
+// ==================== SPEED CONTROL ====================
+function setGameSpeed(speed) {
+  gameSpeed = speed;
+  // Update active button
+  document.querySelectorAll('.speed-btn').forEach(btn => {
+    btn.classList.toggle('active', parseFloat(btn.dataset.speed) === speed);
+  });
+}
+
+document.getElementById('speed-control').addEventListener('click', (e) => {
+  if (e.target.classList.contains('speed-btn')) {
+    const speed = parseFloat(e.target.dataset.speed);
+    setGameSpeed(speed);
+  }
+});
 
 // ==================== INPUT HANDLING ====================
 window.addEventListener('keydown', (e) => {
@@ -876,7 +900,12 @@ window.addEventListener('keydown', (e) => {
     resetGame();
   }
 
-  // Prevent scrolling
+  // Number keys for quick speed change
+  if (e.code === 'Digit1') setGameSpeed(0.5);
+  if (e.code === 'Digit2') setGameSpeed(0.75);
+  if (e.code === 'Digit3') setGameSpeed(1.0);
+  if (e.code === 'Digit4') setGameSpeed(1.5);
+
   if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
     e.preventDefault();
   }
@@ -890,7 +919,9 @@ window.addEventListener('keyup', (e) => {
 createMap();
 spawnPlayer();
 spawnWave();
-gameLoop();
+// Initialize active speed button to match default gameSpeed
+setGameSpeed(gameSpeed);
+requestAnimationFrame(gameLoop);
 </script>
 </body>
 </html>
